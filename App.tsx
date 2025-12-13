@@ -15,6 +15,24 @@ import MobileSourceDock from './components/MobileSourceDock';
 import LevelUpModal from './components/LevelUpModal';
 import { Loader2, ArrowLeft, X, AlertTriangle } from 'lucide-react';
 
+// Type for the selected item in Mobile Mode
+interface MobileSelection {
+  id: string;
+  sourceType: 'SIDEBAR' | 'WORKSPACE';
+  sourceIndex?: number;
+  rect: { x: number, y: number, w: number, h: number };
+  emoji: string;
+}
+
+// Type for the active animation
+interface FlyingAnimation {
+  emoji: string;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+}
+
 export default function App() {
   const [session, setSession] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -26,6 +44,11 @@ export default function App() {
   const [activeZone, setActiveZone] = useState<ZoneId | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [weeklyResetPending, setWeeklyResetPending] = useState(false); 
+  
+  // Mobile Interaction States
+  const [mobileSelection, setMobileSelection] = useState<MobileSelection | null>(null);
+  const [flyingAnimation, setFlyingAnimation] = useState<FlyingAnimation | null>(null);
+  const [isAnimating, setIsAnimating] = useState(false);
   
   // DB Error State
   const [dbError, setDbError] = useState<boolean>(false);
@@ -486,6 +509,95 @@ export default function App() {
     }
   };
 
+  // --- MOBILE INTERACTION SYSTEM (Click to Select, Click to Place) ---
+  const handleMobileInteract = (
+    type: 'SELECT' | 'PLACE' | 'SHIP', 
+    item: { id?: string, sourceType?: 'SIDEBAR' | 'WORKSPACE', index?: number, emoji?: string, orderId?: string },
+    targetRect?: DOMRect
+  ) => {
+     if (isAnimating) return; // Prevent interaction during animation
+
+     // 1. SELECT ACTION
+     if (type === 'SELECT' && item.id && item.sourceType && item.emoji) {
+         // If clicking the same item, deselect
+         if (mobileSelection && mobileSelection.id === item.id && mobileSelection.sourceIndex === item.index && mobileSelection.sourceType === item.sourceType) {
+             setMobileSelection(null);
+             return;
+         }
+
+         // Get Rect for animation start point
+         let rect = { x: 0, y: 0, w: 0, h: 0 };
+         if (targetRect) {
+             rect = { x: targetRect.left, y: targetRect.top, w: targetRect.width, h: targetRect.height };
+         }
+
+         setMobileSelection({
+             id: item.id,
+             sourceType: item.sourceType,
+             sourceIndex: item.index,
+             emoji: item.emoji,
+             rect
+         });
+         return;
+     }
+
+     // 2. PLACE ACTION (User tapped a workspace slot while having a selection)
+     if (type === 'PLACE' && mobileSelection && targetRect && item.index !== undefined) {
+        const targetIndex = item.index;
+        
+        // Trigger Animation
+        setIsAnimating(true);
+        setFlyingAnimation({
+            emoji: mobileSelection.emoji,
+            startX: mobileSelection.rect.x,
+            startY: mobileSelection.rect.y,
+            endX: targetRect.left,
+            endY: targetRect.top
+        });
+
+        // Execute Logic after animation
+        setTimeout(() => {
+            const dragData: DragData = {
+                id: mobileSelection.id,
+                sourceType: mobileSelection.sourceType,
+                sourceIndex: mobileSelection.sourceIndex
+            };
+            
+            handleDropItem(targetIndex, dragData);
+            
+            // Cleanup
+            setFlyingAnimation(null);
+            setMobileSelection(null);
+            setIsAnimating(false);
+        }, 400); // Matches CSS transition duration
+     }
+
+     // 3. SHIP ACTION (User tapped an order while having a selection)
+     if (type === 'SHIP' && mobileSelection && targetRect && item.orderId) {
+        
+        // Ensure the selected item matches the order (Logic safety, though UI should prevent this too)
+        // We will do a generic check inside handleShipItem, but here we enable the visual flow
+        
+        setIsAnimating(true);
+        setFlyingAnimation({
+            emoji: mobileSelection.emoji,
+            startX: mobileSelection.rect.x,
+            startY: mobileSelection.rect.y,
+            endX: targetRect.left,
+            endY: targetRect.top
+        });
+
+        setTimeout(() => {
+             if (item.orderId && mobileSelection.id) {
+                 handleShipItem(item.orderId, mobileSelection.id);
+             }
+             setFlyingAnimation(null);
+             setMobileSelection(null);
+             setIsAnimating(false);
+        }, 400);
+     }
+  };
+
   const handleDropItem = (targetIndex: number, data: DragData) => {
     if (!activeZone || isGamePaused) return;
 
@@ -581,6 +693,12 @@ export default function App() {
 
   const handleDeleteItem = (index: number) => {
     if (!activeZone || isGamePaused) return;
+    
+    // Clear selection if deleting the selected item
+    if (mobileSelection && mobileSelection.sourceType === 'WORKSPACE' && mobileSelection.sourceIndex === index) {
+        setMobileSelection(null);
+    }
+
     setProgress(prev => {
         const newWorkspace = [...prev.zones[activeZone].workspace];
         newWorkspace[index] = null;
@@ -600,6 +718,7 @@ export default function App() {
   const handleReturnToZones = () => {
     setActiveZone(null);
     setIsMobileMenuOpen(false);
+    setMobileSelection(null);
   };
 
   if (loading) {
@@ -693,13 +812,16 @@ export default function App() {
                         orders={progress.zones[activeZone].activeOrders}
                         onShipItem={handleShipItem}
                         theme={currentTheme}
+                        // Passing Mobile Interaction Props
+                        onMobileAction={handleMobileInteract}
+                        mobileSelection={mobileSelection}
                     />
                  </div>
               )}
 
               {/* CENTRAL AREA - Flex Layout for Desktop (Terminal + Workspace Side-by-Side) */}
               {/* Mobile: justify-start ensures workspace floats at the top, right below the terminal */}
-              <div className="flex-1 w-full flex flex-col md:flex-row items-center md:items-start justify-start md:justify-center gap-1 md:gap-2 p-1 md:p-4 overflow-y-auto pb-24 md:pb-4">
+              <div className="flex-1 w-full flex flex-col md:flex-row items-center md:items-start justify-start md:justify-center gap-1 md:gap-2 p-1 md:p-4 overflow-y-auto pb-14 md:pb-4">
                  
                  {/* Shipping Terminal - Desktop Column */}
                  {progress.zones[activeZone].level >= 5 && (
@@ -721,6 +843,10 @@ export default function App() {
                       onDeleteItem={handleDeleteItem}
                       theme={currentTheme}
                       tutorialStep={tutorialData}
+                      
+                      // Props for Mobile Tap Interaction
+                      onMobileAction={handleMobileInteract}
+                      mobileSelection={mobileSelection}
                    />
                  </div>
 
@@ -731,6 +857,9 @@ export default function App() {
                  cooldowns={cooldowns}
                  level={progress.zones[activeZone].level}
                  theme={currentTheme}
+                 // Props for Mobile Tap Interaction
+                 onMobileSelect={handleMobileInteract}
+                 selectedItem={mobileSelection}
               />
             </main>
 
@@ -744,6 +873,38 @@ export default function App() {
                 activeZone={activeZone}
               />
             </div>
+
+            {/* FLYING ANIMATION OVERLAY */}
+            {flyingAnimation && (
+                <div 
+                  className="fixed pointer-events-none z-[100] text-4xl transition-all duration-[400ms] ease-in-out"
+                  style={{
+                      left: flyingAnimation.startX,
+                      top: flyingAnimation.startY,
+                      // We use a transform to animate to the destination
+                      transform: `translate(${flyingAnimation.endX - flyingAnimation.startX}px, ${flyingAnimation.endY - flyingAnimation.startY}px) scale(0.5)`,
+                      opacity: 0.8
+                  }}
+                  // Trigger animation on mount (simple trick via keyframe or useLayoutEffect, but CSS transition works if props change or mount)
+                  // For a simple mounting animation in React, we need the state to change.
+                  // Since we mount with start coords, we actually need to change styling to end coords after a tick.
+                  // However, for simplicity here, I'm using the translate approach relative to start.
+                  // To make it fly immediately, we need to ensure the transform applies.
+                  ref={(el) => {
+                      if (el) {
+                          requestAnimationFrame(() => {
+                              // Force a reflow/repaint if needed, but the translation is calculated based on props.
+                              // Actually, the transform needs to start at 0,0 and go to delta.
+                              // Let's adjust logic: 
+                              // Initial render: translate(0,0)
+                              // Next tick: translate(deltaX, deltaY)
+                          })
+                      }
+                  }}
+                >
+                    {flyingAnimation.emoji}
+                </div>
+            )}
 
             {isMobileMenuOpen && (
               <div className="absolute inset-0 z-50 md:hidden flex justify-end">

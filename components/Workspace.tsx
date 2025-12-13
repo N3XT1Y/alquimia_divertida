@@ -11,9 +11,11 @@ interface Props {
   onDeleteItem: (index: number) => void;
   theme: ThemeColors;
   tutorialStep: { text: string; targetSlot: number | null } | null;
+  onMobileAction?: (type: 'SELECT' | 'PLACE', item: any, rect?: DOMRect) => void;
+  mobileSelection?: { id: string, sourceType: string, sourceIndex?: number } | null;
 }
 
-const Workspace = memo(function Workspace({ workspace, cooldowns, onDropItem, onDeleteItem, theme, tutorialStep }: Props) {
+const Workspace = memo(function Workspace({ workspace, cooldowns, onDropItem, onDeleteItem, theme, tutorialStep, onMobileAction, mobileSelection }: Props) {
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
   const handleDragStart = (e: React.DragEvent, id: string, index: number) => {
@@ -79,6 +81,29 @@ const Workspace = memo(function Workspace({ workspace, cooldowns, onDropItem, on
     }
   };
 
+  const handleSlotClick = (e: React.MouseEvent, index: number, itemId: string | null) => {
+      // Only process click if onMobileAction is provided (Mobile Mode)
+      if (!onMobileAction) return;
+
+      const rect = e.currentTarget.getBoundingClientRect();
+
+      // Case 1: We have a selection active
+      if (mobileSelection) {
+          // If clicking self (the selected workspace item), do nothing (deselect logic is handled by parent if needed, or repeated click confirms selection)
+          // We let the parent handle the "Deselect" if user clicks same item again via SELECT type logic
+          if (mobileSelection.sourceType === 'WORKSPACE' && mobileSelection.sourceIndex === index) {
+               onMobileAction('SELECT', { id: itemId, sourceType: 'WORKSPACE', index, emoji: itemId ? ELEMENTS[itemId]?.emoji : '' }, rect);
+          } else {
+              // Clicking a different slot (empty or occupied) -> Place/Combine
+              onMobileAction('PLACE', { index }, rect);
+          }
+      } 
+      // Case 2: No selection -> Select item if present
+      else if (itemId) {
+          onMobileAction('SELECT', { id: itemId, sourceType: 'WORKSPACE', index, emoji: ELEMENTS[itemId]?.emoji }, rect);
+      }
+  };
+
   return (
     <div className="w-full flex flex-col items-center">
       
@@ -101,6 +126,9 @@ const Workspace = memo(function Workspace({ workspace, cooldowns, onDropItem, on
             const item = itemId ? ELEMENTS[itemId] : null;
             const isTarget = tutorialStep?.targetSlot === idx;
             const isHovered = dragOverIndex === idx;
+            
+            // Visual check if this specific slot contains the currently selected mobile item
+            const isSelected = mobileSelection?.sourceType === 'WORKSPACE' && mobileSelection?.sourceIndex === idx;
 
             return (
               <div
@@ -110,12 +138,18 @@ const Workspace = memo(function Workspace({ workspace, cooldowns, onDropItem, on
                 onDragOver={(e) => handleDragOver(e, idx)}
                 onDragLeave={handleDragLeave}
                 onDrop={(e) => handleDrop(e, idx)}
+                onClick={(e) => handleSlotClick(e, idx, itemId)}
                 className="relative aspect-square"
               >
                 {/* LAYER 1: The Slot Visual (Background) - Always Z-0 */}
                 <div className={`
                     absolute inset-0 rounded-lg md:rounded-2xl border-2 md:border-4 border-dashed transition-all z-0 flex items-center justify-center pointer-events-none
-                    ${isHovered ? 'bg-blue-200 border-blue-400 scale-105 shadow-[0_0_15px_rgba(59,130,246,0.5)]' : `${theme.slot} ${theme.border}`}
+                    ${isHovered 
+                        ? 'bg-blue-200 border-blue-400 scale-105 shadow-[0_0_15px_rgba(59,130,246,0.5)]' 
+                        : isSelected
+                            ? 'bg-yellow-100 border-yellow-400 ring-4 ring-yellow-400 z-10' // Highlight selected slot background
+                            : `${theme.slot} ${theme.border}`
+                    }
                     ${isTarget ? 'ring-4 ring-yellow-400 ring-offset-2 animate-pulse' : ''}
                 `}>
                     {!item && (
@@ -133,6 +167,7 @@ const Workspace = memo(function Workspace({ workspace, cooldowns, onDropItem, on
                             ${theme.card} border-b-2 md:border-b-8 border-r md:border-r-4 border-t md:border-t-2 border-l md:border-l-2 ${theme.border} 
                             shadow-sm flex flex-col items-center justify-center overflow-hidden
                             cursor-grab active:cursor-grabbing hover:scale-[1.03] active:scale-95 transition-transform touch-none select-none draggable-source
+                            ${isSelected ? 'opacity-50 scale-95 grayscale' : ''} // Dim selected item visually to imply "picked up"
                         `}
                     >
                          <button 

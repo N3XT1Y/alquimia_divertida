@@ -7,13 +7,13 @@ interface Props {
   orders: ShippingOrder[];
   onShipItem: (orderId: string, itemId: string) => void;
   theme: ThemeColors;
+  // New props for Mobile Interaction
+  onMobileAction?: (type: 'SHIP', item: { orderId: string }, rect: DOMRect) => void;
+  mobileSelection?: { id: string, sourceType: string } | null;
 }
 
-export default function ShippingTerminal({ orders, onShipItem, theme }: Props) {
+export default function ShippingTerminal({ orders, onShipItem, theme, onMobileAction, mobileSelection }: Props) {
   const [, setTick] = useState(0);
-  
-  // No Desktop logic needed for expansion anymore, always visible.
-  // Mobile logic is handled by CSS classes (always block).
   
   useEffect(() => {
     // Only used for triggering re-renders (timers)
@@ -41,6 +41,16 @@ export default function ShippingTerminal({ orders, onShipItem, theme }: Props) {
     } catch (err) {
       console.error(err);
     }
+  };
+
+  const handleClick = (e: React.MouseEvent, order: ShippingOrder) => {
+     if (!onMobileAction || !mobileSelection) return;
+
+     // Only trigger if the selected item matches the order
+     if (mobileSelection.id === order.itemId) {
+         const rect = e.currentTarget.getBoundingClientRect();
+         onMobileAction('SHIP', { orderId: order.id }, rect);
+     }
   };
 
   return (
@@ -80,15 +90,20 @@ export default function ShippingTerminal({ orders, onShipItem, theme }: Props) {
               if (percentageLeft < 30) barColor = 'bg-red-500';
               else if (percentageLeft < 60) barColor = 'bg-yellow-500';
               else barColor = 'bg-green-500';
+              
+              // Mobile Interaction: Is this order a valid target for the currently selected item?
+              const isValidTarget = mobileSelection?.id === order.itemId;
 
               return (
                 <div 
                   key={order.id}
                   onDragOver={handleDragOver}
                   onDrop={(e) => handleDrop(e, order)}
+                  onClick={(e) => handleClick(e, order)}
                   className={`
                     shrink-0 w-[45%] md:w-full bg-white rounded-lg md:rounded-xl border-2 md:border-4 ${theme.border} shadow-sm md:shadow-md relative overflow-hidden group hover:scale-[1.02] transition-transform origin-center
                     flex flex-row md:flex-col items-center
+                    ${isValidTarget ? 'ring-4 ring-green-400 ring-offset-2 animate-pulse cursor-pointer border-green-500' : ''}
                   `}
                 >
                   {/* Progress Bar Background */}
@@ -124,12 +139,21 @@ export default function ShippingTerminal({ orders, onShipItem, theme }: Props) {
                     </div>
                   </div>
 
-                  {/* Drop Overlay */}
+                  {/* Drop Overlay (Desktop) */}
                   <div className="absolute inset-0 bg-blue-500/10 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none border-4 border-blue-400 rounded-lg flex items-center justify-center z-20">
                      <span className="bg-white/90 text-[10px] font-bold px-2 py-1 rounded shadow-sm opacity-0 group-hover:opacity-100 transition-opacity text-blue-600">
                        Solte Aqui
                      </span>
                   </div>
+
+                  {/* Valid Target Overlay (Mobile) */}
+                   {isValidTarget && (
+                      <div className="md:hidden absolute inset-0 bg-green-500/20 z-20 pointer-events-none flex items-center justify-center">
+                          <span className="bg-green-500 text-white text-[10px] font-black uppercase px-2 py-0.5 rounded-full shadow-sm animate-bounce">
+                             Enviar!
+                          </span>
+                      </div>
+                   )}
                 </div>
               );
             })
