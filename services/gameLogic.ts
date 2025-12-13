@@ -139,52 +139,135 @@ export const getMilestonePauseDuration = (level: number): number => {
   return 10 + (milestonesPassed * 5);
 };
 
+// Helper to determine probabilities and tier definitions based on level
+const getExpeditionConfig = (level: number) => {
+  // Returns weights (percentages) and specific tiers for { LOW, MID, HIGH } categories
+  
+  // 1. Level 30-50: New Parameter Request
+  // Low: 30% (Tier 4-6)
+  // Mid: 40% (Tier 7)
+  // High: 30% (Tier 8)
+  if (level >= 30) {
+    return {
+      weights: { low: 30, mid: 40, high: 30 },
+      tiers: {
+        low: [4, 5, 6],
+        mid: [7],
+        high: [8]
+      }
+    };
+  }
+
+  // 2. Level 20-29: Previous Request
+  // Low: 40% (Tier 4-6)
+  // Mid: 45% (Tier 7)
+  // High: 15% (Tier 8)
+  if (level >= 20) {
+    return {
+      weights: { low: 40, mid: 45, high: 15 },
+      tiers: {
+        low: [4, 5, 6],
+        mid: [7],
+        high: [8]
+      }
+    };
+  }
+
+  // 3. Level 15-19: Previous Request
+  // Low: 40% (Tier 3-5)
+  // Mid: 45% (Tier 6)
+  // High: 15% (Tier 7)
+  if (level >= 15) {
+    return {
+      weights: { low: 40, mid: 45, high: 15 },
+      tiers: {
+        low: [3, 4, 5],
+        mid: [6],
+        high: [7]
+      }
+    };
+  }
+
+  // 4. Level 10-14: Previous Request
+  // Low: 35% (Tier 3-4)
+  // Mid: 50% (Tier 5)
+  // High: 15% (Tier 6+)
+  if (level >= 10) {
+    return {
+      weights: { low: 35, mid: 50, high: 15 },
+      tiers: {
+        low: [3, 4],
+        mid: [5],
+        high: [6, 7, 8, 9, 10]
+      }
+    };
+  }
+  
+  // 5. Early game (Levels 5-9): Mostly Low tier
+  return {
+    weights: { low: 100, mid: 0, high: 0 },
+    tiers: {
+      low: [3, 4],
+      mid: [],
+      high: []
+    }
+  };
+};
+
 export const generateSingleOrder = (level: number, knownRecipes: string[], zone: ZoneId): ShippingOrder => {
   // 1. Get all known items for THIS zone
   const knownZoneItems = knownRecipes.filter(id => ELEMENTS[id] && ELEMENTS[id].zone === zone);
   
   // 2. Get roots for this zone THAT ARE UNLOCKED
   const availableRoots = getAvailablePrimaries(level, zone);
-  const allAvailable = [...availableRoots, ...knownZoneItems];
-
-  // 3. Select Random Candidate
-  // REQUIREMENT: Must be Tier 3 or higher.
   
-  let candidates = allAvailable.filter(id => {
-    const el = ELEMENTS[id];
-    // Strict Tier 3+ check
-    return el && el.tier >= 3; 
-  });
+  // 3. Combine pools
+  const allAvailableIds = [...availableRoots, ...knownZoneItems];
+  
+  // 4. Map to objects for easier filtering
+  const allAvailableItems = allAvailableIds
+    .map(id => ELEMENTS[id])
+    .filter(el => el !== undefined);
 
-  // Fallback: If player has unlocked orders (Lvl 5) but hasn't discovered any Tier 3 items yet,
-  // we allow Tier 2 temporarily to prevent the system from hanging, but priority is Tier 3.
+  // 5. Get Configuration (Weights & Tier Definitions) for current Level
+  const config = getExpeditionConfig(level);
+  
+  // 6. Roll the dice (0-100)
+  const roll = Math.random() * 100;
+  
+  let targetTiers: number[] = [];
+  
+  // Determine which category of tiers we want based on the roll
+  if (roll < config.weights.low) {
+    targetTiers = config.tiers.low;
+  } else if (roll < config.weights.low + config.weights.mid) {
+    targetTiers = config.tiers.mid;
+  } else {
+    targetTiers = config.tiers.high;
+  }
+
+  // 7. Filter candidates based on the target tiers
+  let candidates = allAvailableItems.filter(el => targetTiers.includes(el.tier));
+
+  // 8. FALLBACK SAFETY:
+  // If the RNG picked a tier range (e.g. High/Tier 7) that the user hasn't discovered yet,
+  // we must fallback to ANY valid item (Tier 3+) to ensure we always generate an order.
   if (candidates.length === 0) {
-    candidates = allAvailable.filter(id => {
-        const el = ELEMENTS[id];
-        return el && el.tier >= 2;
-    });
+     candidates = allAvailableItems.filter(el => el.tier >= 3);
   }
-  
-  // Second Fallback (Rare): Just in case
+
+  // 9. Absolute fallback (Tier 2) if user somehow has no Tier 3s but is Level 5+ (Rare edge case)
   if (candidates.length === 0) {
-      candidates = allAvailable;
+     candidates = allAvailableItems.filter(el => el.tier >= 2);
   }
 
-  // Cap difficulty based on level (but keep minimum Tier 3 requirement if possible)
-  const maxTierForLevel = Math.max(3, Math.ceil(level / 3) + 2);
-  const cappedCandidates = candidates.filter(id => ELEMENTS[id].tier <= maxTierForLevel);
+  // 10. Random Selection from final candidates
+  const selectedItem = candidates[Math.floor(Math.random() * candidates.length)];
   
-  if (cappedCandidates.length > 0) {
-      candidates = cappedCandidates;
-  }
-
   const now = Date.now();
-  // RANDOM SELECTION
-  const randomItemId = candidates[Math.floor(Math.random() * candidates.length)];
-  const item = ELEMENTS[randomItemId];
   
   // Reward calculation (Bonus for Expeditions)
-  const tier = item ? item.tier : 1;
+  const tier = selectedItem ? selectedItem.tier : 1;
   const reward = Math.ceil(calculateXP(tier) * 0.8) + 10;
 
   // Expiration Time: 60s to 120s
@@ -192,7 +275,7 @@ export const generateSingleOrder = (level: number, knownRecipes: string[], zone:
 
   return {
     id: `ord_${now}_${Math.random().toString(36).substr(2, 5)}`,
-    itemId: randomItemId,
+    itemId: selectedItem ? selectedItem.id : 'water', // Fallback ID just in case
     rewardPD: reward,
     status: 'PENDING',
     timeLeft: expirationDuration, // Using relative time instead of absolute expiresAt

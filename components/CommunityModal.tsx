@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { supabase } from '../services/supabaseClient';
 import { ThemeId, LeaderboardEntry } from '../types';
 import { THEMES } from '../constants';
-import { X, Trophy, Loader2, Crown, Medal, CalendarClock } from 'lucide-react';
+import { X, Trophy, Loader2, Crown, Medal, CalendarClock, Globe } from 'lucide-react';
 
 interface Props {
   theme: ThemeId;
@@ -13,28 +13,33 @@ interface Props {
   onShowFeedback: (text: string, type: 'success' | 'error' | 'info') => void;
 }
 
+type TabMode = 'WEEKLY' | 'GENERAL';
+
 export default function CommunityModal({ theme, onClose, currentUserId, shouldNotifyReset, onResetNotified, onShowFeedback }: Props) {
   const [loading, setLoading] = useState(true);
   const [ranking, setRanking] = useState<LeaderboardEntry[]>([]);
+  const [tabMode, setTabMode] = useState<TabMode>('WEEKLY');
   const currentTheme = THEMES[theme];
 
   useEffect(() => {
-    fetchRanking();
+    fetchRanking(tabMode);
     
     // Check if a weekly reset happened recently and notify the user now that they opened the ranking
     if (shouldNotifyReset) {
       onShowFeedback("Nova Semana! Ranking Resetado.", 'info');
       onResetNotified();
     }
-  }, []);
+  }, [tabMode]);
 
-  const fetchRanking = async () => {
+  const fetchRanking = async (mode: TabMode) => {
+    setLoading(true);
     try {
-      // Fetch ranking sorted by weekly_pd
+      const orderByColumn = mode === 'WEEKLY' ? 'weekly_pd' : 'total_pd';
+
       const { data, error } = await supabase
         .from('profiles')
         .select('id, username, total_pd, weekly_pd, level')
-        .order('weekly_pd', { ascending: false })
+        .order(orderByColumn, { ascending: false })
         .limit(50);
 
       if (error) throw error;
@@ -58,21 +63,34 @@ export default function CommunityModal({ theme, onClose, currentUserId, shouldNo
       <div className={`w-full max-w-md bg-white rounded-[2rem] p-0 border-b-8 border-slate-200 shadow-2xl transform transition-all animate-in zoom-in-95 duration-200 max-h-[85vh] flex flex-col overflow-hidden`}>
         
         {/* Header */}
-        <div className={`p-6 pb-4 bg-gradient-to-b from-yellow-50 to-white border-b ${currentTheme.border}`}>
-            <div className="flex justify-between items-center mb-2">
+        <div className={`p-6 pb-2 bg-gradient-to-b from-yellow-50 to-white border-b ${currentTheme.border}`}>
+            <div className="flex justify-between items-center mb-4">
                 <h2 className={`text-2xl font-black uppercase tracking-wider flex items-center gap-2 ${currentTheme.text}`}>
                     <div className="bg-yellow-100 p-2 rounded-xl text-yellow-600">
                         <Trophy className="w-6 h-6" strokeWidth={3} />
                     </div>
-                    Ranking Semanal
+                    Ranking
                 </h2>
                 <button onClick={onClose} className="bg-slate-100 p-2 rounded-full hover:bg-slate-200 transition-colors text-slate-500">
                     <X size={24} strokeWidth={3} />
                 </button>
             </div>
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest pl-1 flex items-center gap-1">
-                <CalendarClock size={12} /> Reseta toda semana
-            </p>
+
+            {/* Tabs */}
+            <div className="flex gap-2 p-1 bg-slate-100 rounded-xl mb-1">
+                <button 
+                  onClick={() => setTabMode('WEEKLY')}
+                  className={`flex-1 py-2 rounded-lg font-bold text-xs uppercase flex items-center justify-center gap-1 transition-all ${tabMode === 'WEEKLY' ? 'bg-white shadow-sm text-green-600' : 'text-slate-400 hover:bg-white/50'}`}
+                >
+                    <CalendarClock size={14} /> Semanal
+                </button>
+                <button 
+                  onClick={() => setTabMode('GENERAL')}
+                  className={`flex-1 py-2 rounded-lg font-bold text-xs uppercase flex items-center justify-center gap-1 transition-all ${tabMode === 'GENERAL' ? 'bg-white shadow-sm text-blue-600' : 'text-slate-400 hover:bg-white/50'}`}
+                >
+                    <Globe size={14} /> Geral
+                </button>
+            </div>
         </div>
 
         {/* Content */}
@@ -86,6 +104,7 @@ export default function CommunityModal({ theme, onClose, currentUserId, shouldNo
                 {ranking.map((player, index) => {
                     const isMe = player.id === currentUserId;
                     const isTop3 = index < 3;
+                    const displayPD = tabMode === 'WEEKLY' ? (player.weekly_pd || 0) : (player.total_pd || 0);
                     
                     return (
                         <div 
@@ -108,14 +127,18 @@ export default function CommunityModal({ theme, onClose, currentUserId, shouldNo
                                     {isMe && <span className="text-[9px] bg-blue-200 text-blue-700 px-1.5 rounded-full uppercase">Eu</span>}
                                 </div>
                                 <div className="text-[10px] font-bold text-slate-400 uppercase">
-                                    Nível {player.level}
+                                    Nível {player.level} {tabMode === 'GENERAL' ? '(Global)' : ''}
                                 </div>
                             </div>
 
-                            {/* Points (Weekly) */}
+                            {/* Points */}
                             <div className="text-right">
-                                <div className="font-black text-sm text-green-600">{player.weekly_pd || 0} <span className="text-[9px] uppercase">PD</span></div>
-                                <div className="text-[8px] font-bold text-slate-300 uppercase">Semana</div>
+                                <div className={`font-black text-sm ${tabMode === 'WEEKLY' ? 'text-green-600' : 'text-blue-600'}`}>
+                                    {displayPD} <span className="text-[9px] uppercase">PD</span>
+                                </div>
+                                <div className="text-[8px] font-bold text-slate-300 uppercase">
+                                    {tabMode === 'WEEKLY' ? 'Semana' : 'Total'}
+                                </div>
                             </div>
                         </div>
                     );
@@ -123,7 +146,7 @@ export default function CommunityModal({ theme, onClose, currentUserId, shouldNo
                 
                 {ranking.length === 0 && (
                     <div className="text-center p-8 text-slate-400 font-bold">
-                        Ainda não há jogadores no ranking esta semana.
+                        Ainda não há jogadores no ranking.
                     </div>
                 )}
              </div>

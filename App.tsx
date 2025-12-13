@@ -13,7 +13,7 @@ import CommunityModal from './components/CommunityModal';
 import ZoneSelector from './components/ZoneSelector';
 import MobileSourceDock from './components/MobileSourceDock';
 import LevelUpModal from './components/LevelUpModal';
-import { Loader2, ArrowLeft, X } from 'lucide-react';
+import { Loader2, ArrowLeft, X, AlertTriangle } from 'lucide-react';
 
 export default function App() {
   const [session, setSession] = useState<any>(null);
@@ -25,16 +25,16 @@ export default function App() {
   const [isCommunityOpen, setIsCommunityOpen] = useState(false);
   const [activeZone, setActiveZone] = useState<ZoneId | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [weeklyResetPending, setWeeklyResetPending] = useState(false); // Flag for deferred notification
+  const [weeklyResetPending, setWeeklyResetPending] = useState(false); 
   
-  // New: Level Up Modal State now includes pending pause duration
+  // DB Error State
+  const [dbError, setDbError] = useState<boolean>(false);
+
   const [levelUpModalData, setLevelUpModalData] = useState<{level: number, zone: ZoneId, pauseDuration: number} | null>(null);
   const isGamePaused = !!levelUpModalData;
 
-  // Debounce saving
   const saveTimeoutRef = useRef<any>(null);
 
-  // Initialize Auth
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
@@ -56,6 +56,11 @@ export default function App() {
     return () => subscription.unsubscribe();
   }, []);
 
+  const showFeedback = useCallback((text: string, type: 'success' | 'error' | 'info') => {
+    setFeedbackMessage({ text, type });
+    setTimeout(() => setFeedbackMessage(null), 2500);
+  }, []);
+
   const loadProfile = async (userId: string) => {
     setLoading(true);
     try {
@@ -67,6 +72,10 @@ export default function App() {
 
       if (error && error.code !== 'PGRST116') {
          console.error('Error loading profile:', error);
+         // If error is related to missing columns, we still load defaults but warn
+         if (error.code === 'PGRST204' || error.message.includes('column')) {
+            setDbError(true);
+         }
       }
 
       if (data) {
@@ -76,17 +85,14 @@ export default function App() {
         let loadedProgress: PlayerProgress;
 
         if (hasZones) {
-             // DEEP MERGE ZONES: Ensure new zones (Zoo, Restaurant, etc.) exist even if the save is old
              const savedZones = data.zones || {};
-             // Start with a fresh set of zones from INITIAL_STATE
              const mergedZones: Record<ZoneId, ZoneProgress> = { ...INITIAL_STATE.zones };
 
-             // Overwrite with saved data where it exists
              (Object.keys(mergedZones) as ZoneId[]).forEach(key => {
                 if (savedZones[key]) {
                     mergedZones[key] = {
-                        ...mergedZones[key], // Keep defaults for structure safety
-                        ...savedZones[key]   // Apply saved values
+                        ...mergedZones[key],
+                        ...savedZones[key]
                     };
                 }
              });
@@ -104,7 +110,7 @@ export default function App() {
                 zones: mergedZones
             };
         } else {
-            // Legacy Migration (Single Zone to Multi Zone)
+            // Legacy Migration
             loadedProgress = {
                 ...INITIAL_STATE,
                 userId: data.username || 'Alquimista',
@@ -114,7 +120,6 @@ export default function App() {
                 theme: (data.theme as ThemeId) || 'default',
             };
             
-            // Map old flat fields to Lab zone
             loadedProgress.zones.lab = {
                 ...loadedProgress.zones.lab,
                 level: data.level || 1,
@@ -127,15 +132,13 @@ export default function App() {
             };
         }
 
-        // --- WEEKLY RESET LOGIC ---
         const currentWeek = getCurrentWeekId();
         if (loadedProgress.lastWeekId !== currentWeek) {
             loadedProgress.weeklyPD = 0;
             loadedProgress.lastWeekId = currentWeek;
-            setWeeklyResetPending(true); // Defer notification to when modal opens
+            setWeeklyResetPending(true); 
         }
 
-        // Validate workspace sizes and nextOrderAt for ALL zones AND Migrate Orders
         (Object.keys(loadedProgress.zones) as ZoneId[]).forEach(zid => {
             const z = loadedProgress.zones[zid];
             const targetSlots = getSlotCount(z.level);
@@ -143,18 +146,14 @@ export default function App() {
                 const diff = targetSlots - z.workspace.length;
                 z.workspace = [...z.workspace, ...Array(diff).fill(null)];
             }
-            // Ensure property exists for migrated saves
             if (z.nextOrderAt === undefined) z.nextOrderAt = 0;
 
-            // --- ORDER MIGRATION (expiresAt -> timeLeft) ---
             if (z.activeOrders) {
                 z.activeOrders = z.activeOrders.map((o: any) => {
-                    // If old format (has expiresAt but no timeLeft)
                     if (o.expiresAt && o.timeLeft === undefined) {
                         const remaining = Math.max(0, o.expiresAt - Date.now());
                         return { ...o, timeLeft: remaining };
                     }
-                    // New format default
                     if (o.timeLeft === undefined) {
                         return { ...o, timeLeft: o.initialDuration || 60000 };
                     }
@@ -178,7 +177,7 @@ export default function App() {
     }
   };
 
-  // Auto-Save
+  // Auto-Save Logic
   useEffect(() => {
     if (!session || loading) return;
 
@@ -186,22 +185,18 @@ export default function App() {
 
     saveTimeoutRef.current = setTimeout(async () => {
       const zonesList = Object.values(progress.zones) as ZoneProgress[];
-      const globalTotalPD = zonesList.reduce((acc, z) => acc + z.totalPD, 0);
-      const maxLevel = Math.max(...zonesList.map(z => z.level));
+      
+      const globalTotalPD = zonesList.reduce((acc, z) => acc + (z.totalPD || 0), 0);
+      const globalLevel = zonesList.reduce((acc, z) => acc + (z.level || 1), 0);
 
       const updates = {
         id: session.user.id,
         username: progress.userId,
-        // JSONB Column for all zones
         zones: progress.zones,
-        
-        // Flat columns for global leaderboard
-        level: maxLevel,
-        total_pd: globalTotalPD,
+        total_pd: globalTotalPD, 
         weekly_pd: progress.weeklyPD,
+        level: globalLevel,
         last_week_id: progress.lastWeekId,
-        
-        // Utility columns
         daily_usage: progress.dailyUsage,
         last_reset: progress.lastReset,
         tutorial_step: progress.tutorialStep,
@@ -211,17 +206,31 @@ export default function App() {
         updated_at: new Date()
       };
 
-      const { error } = await supabase.from('profiles').upsert(updates);
-      if (error) console.error('Error saving progress:', error);
-    }, 2000);
+      try {
+          const { error } = await supabase.from('profiles').upsert(updates, { onConflict: 'id' });
+          if (error) {
+             // Catch specific schema errors
+             if (error.code === '42703' || error.code === 'PGRST204') {
+                 console.error("DB Schema Mismatch - Please run the SQL migration script.", error);
+                 if (!dbError) setDbError(true);
+             } else {
+                 console.error('Error saving progress:', error);
+             }
+          } else {
+             if (dbError) setDbError(false); // Clear error if save succeeds
+          }
+      } catch (err) {
+          console.error("Critical Save Error", err);
+      }
+    }, 3000); 
 
     return () => clearTimeout(saveTimeoutRef.current);
-  }, [progress, session]);
+  }, [progress, session, dbError]);
 
 
   // Game Loop (Orders & Lives)
   useEffect(() => {
-    if (!session || isGamePaused) return; // Stop loop if paused
+    if (!session || isGamePaused) return;
 
     const TICK_RATE = 1000;
     const interval = setInterval(() => {
@@ -230,10 +239,9 @@ export default function App() {
         const newZones = { ...prev.zones };
         let hasChanges = false;
         
-        // --- 1. LIFE REGENERATION LOGIC (Global time passes) ---
-        let currentLives = prev.lives ?? 5; // Default to 5 if undefined
+        let currentLives = prev.lives ?? 5;
         let nextRegen = prev.nextLifeRegenAt || 0;
-        const REGEN_TIME_MS = 5 * 60 * 1000; // 5 minutes
+        const REGEN_TIME_MS = 5 * 60 * 1000; 
 
         if (currentLives < 5) {
             if (nextRegen === 0) {
@@ -257,11 +265,9 @@ export default function App() {
 
         let livesLostThisTick = 0;
 
-        // --- 2. ZONE & ORDER LOGIC ---
         (Object.keys(newZones) as ZoneId[]).forEach(zid => {
             const z = newZones[zid];
             
-            // Only unlock orders at level 5
             if (z.level < 5) {
                 if (z.activeOrders.length > 0) {
                     newZones[zid] = { ...z, activeOrders: [] };
@@ -270,7 +276,6 @@ export default function App() {
                 return;
             }
 
-            // --- PAUSE LOGIC: Only decrement orders if this is the ACTIVE ZONE ---
             let updatedOrders = [...z.activeOrders];
             if (zid === activeZone) {
                 updatedOrders = updatedOrders.map(o => ({
@@ -279,23 +284,19 @@ export default function App() {
                 }));
             }
 
-            // DETECT EXPIRED ORDERS (Failures) - based on timeLeft <= 0
             const expiredOrders = updatedOrders.filter(o => o.timeLeft <= 0);
             if (expiredOrders.length > 0) {
                 livesLostThisTick += expiredOrders.length;
                 hasChanges = true;
             }
 
-            // Keep only unexpired orders
             const unexpiredOrders = updatedOrders.filter(o => o.timeLeft > 0);
             let zoneChanged = unexpiredOrders.length !== z.activeOrders.length;
             
-            // Check for tick updates (time decreasing) to trigger render
             if (zid === activeZone && z.activeOrders.length > 0) {
                 zoneChanged = true;
             }
             
-            // Spawn Logic: 
             if (unexpiredOrders.length < 2 && now >= z.nextOrderAt && currentLives > 0) {
                 if (Math.random() < 0.3) {
                    const newOrder = generateSingleOrder(z.level, z.knownRecipes, zid);
@@ -307,7 +308,7 @@ export default function App() {
                    
                    newZones[zid] = { ...z, activeOrders: unexpiredOrders, nextOrderAt: nextTime };
                    hasChanges = true;
-                   zoneChanged = false; // Handled above
+                   zoneChanged = false;
                 }
             }
 
@@ -317,16 +318,13 @@ export default function App() {
             }
         });
 
-        // --- 3. APPLY LIFE LOSS ---
         if (livesLostThisTick > 0) {
             currentLives = Math.max(0, currentLives - livesLostThisTick);
-            // If we just lost a life and weren't regenerating, start regen timer immediately
             if (currentLives < 5 && nextRegen === 0) {
                 nextRegen = now + REGEN_TIME_MS;
             }
         }
 
-        // Return updated state if anything changed
         if (hasChanges) {
              return { 
                  ...prev, 
@@ -341,9 +339,7 @@ export default function App() {
     return () => clearInterval(interval);
   }, [session, isGamePaused, activeZone]); 
 
-  const handleLoginSuccess = () => {
-      // Session handled by auth listener
-  };
+  const handleLoginSuccess = () => { };
 
   const handleLogout = async () => {
       await supabase.auth.signOut();
@@ -356,13 +352,6 @@ export default function App() {
     setProgress(prev => ({ ...prev, userId: name, theme: theme }));
     setIsProfileOpen(false);
   };
-
-  const showFeedback = useCallback((text: string, type: 'success' | 'error' | 'info') => {
-    setFeedbackMessage({ text, type });
-    setTimeout(() => setFeedbackMessage(null), 2500);
-  }, []);
-
-  // --- ACTIONS ---
 
   const applyExperienceAndCheckLevel = (
     currentZone: ZoneProgress, 
@@ -381,7 +370,6 @@ export default function App() {
             newPD -= reqXP;
             newLevel++;
             leveledUp = true;
-            // Check for 5-level milestone
             if (newLevel % 5 === 0) {
               milestonePause = getMilestonePauseDuration(newLevel);
             }
@@ -471,7 +459,7 @@ export default function App() {
 
       return {
         ...prev,
-        weeklyPD: (prev.weeklyPD || 0) + xpGained, // Add to Weekly
+        weeklyPD: (prev.weeklyPD || 0) + xpGained,
         zones: {
             ...prev.zones,
             [activeZone]: {
@@ -502,10 +490,10 @@ export default function App() {
     if (!activeZone || isGamePaused) return;
 
     const { id, sourceType, sourceIndex } = data;
-    const now = Date.now();
-
+    
     if (!ELEMENTS[id]) return; 
 
+    const now = Date.now();
     if (sourceType === 'SIDEBAR' && (cooldowns[id] || 0) > now) {
       showFeedback(`${ELEMENTS[id].name} está descansando!`, 'error');
       return;
@@ -517,7 +505,6 @@ export default function App() {
     let actionType: 'DROP_SIDEBAR' | 'COMBINE' | 'MOVE' = 'MOVE';
     let success = false;
 
-    // Case 1: Empty Slot
     if (!targetItem) {
       if (sourceType === 'SIDEBAR') {
         currentWorkspace[targetIndex] = id;
@@ -542,7 +529,6 @@ export default function App() {
       return;
     }
 
-    // Case 2: Combine
     if (sourceType === 'WORKSPACE' && sourceIndex === targetIndex) return;
 
     const ingredientA = id;
@@ -572,7 +558,7 @@ export default function App() {
           
           return {
               ...prev,
-              weeklyPD: (prev.weeklyPD || 0) + xpGained, // Add to Weekly
+              weeklyPD: (prev.weeklyPD || 0) + xpGained,
               dailyUsage: newUsage,
               zones: {
                   ...prev.zones,
@@ -630,10 +616,8 @@ export default function App() {
 
   const currentTheme = THEMES[progress.theme];
   const tutorialData = (activeZone === 'lab' && progress.tutorialStep < 99) ? TUTORIAL_STEPS[progress.tutorialStep as keyof typeof TUTORIAL_STEPS] : null;
-  const currentGlobalLevel = Math.max(...(Object.values(progress.zones) as ZoneProgress[]).map(z => z.level));
+  const currentGlobalLevel = (Object.values(progress.zones) as ZoneProgress[]).reduce((acc, z) => acc + (z.level || 1), 0);
 
-  // --- GLOBAL PROGRESS FOR WORLD VIEW ---
-  // When no zone is active, we display global stats in the StatusPanel
   let displayProgress: ZoneProgress | null = null;
 
   if (activeZone) {
@@ -641,12 +625,10 @@ export default function App() {
   } else {
       const zonesList = Object.values(progress.zones) as ZoneProgress[];
       const globalTotalPD = zonesList.reduce((acc, z) => acc + z.totalPD, 0);
-      const sumLevels = zonesList.reduce((acc, z) => acc + z.level, 0);
       
-      // Construct a fake zone progress for display purposes
       displayProgress = {
-          level: sumLevels, // Show sum of levels as the "Badge Level"
-          currentPD: globalTotalPD, // Show TOTAL GLOBAL PD in the bar
+          level: currentGlobalLevel,
+          currentPD: globalTotalPD,
           totalPD: globalTotalPD,
           knownRecipes: [],
           workspace: [],
@@ -669,6 +651,13 @@ export default function App() {
         nextLifeRegenAt={progress.nextLifeRegenAt || 0}
       />
 
+      {dbError && (
+        <div className="bg-red-500 text-white p-2 text-center text-xs font-bold animate-pulse flex items-center justify-center gap-2">
+            <AlertTriangle size={14} />
+            ATENÇÃO: O Banco de Dados precisa de atualização (SQL). O progresso não está sendo salvo.
+        </div>
+      )}
+
       <div className="flex-1 flex flex-col md:flex-row overflow-hidden relative">
         
         {!activeZone ? (
@@ -677,28 +666,29 @@ export default function App() {
           <>
             <main className={`flex-1 flex flex-col relative ${currentTheme.bg} [background-image:radial-gradient(rgba(0,0,0,0.1)_1px,transparent_1px)] [background-size:16px_16px] overflow-hidden`}>
               
-              {/* Desktop Absolute Elements */}
-              <button 
-                onClick={handleReturnToZones}
-                className="absolute top-2 left-2 z-40 bg-white p-2 rounded-xl shadow-md border-2 border-slate-200 text-slate-500 hover:text-slate-800 font-bold text-xs uppercase flex items-center gap-2"
-              >
-                 <ArrowLeft size={16} /> <span className="hidden md:inline">Zonas</span>
-              </button>
+              {/* DESKTOP Header / Back Button Row (Integrated) */}
+              <div className="hidden md:flex w-full p-4 items-center shrink-0">
+                  <button 
+                    onClick={handleReturnToZones}
+                    className="bg-white px-4 py-2 rounded-xl shadow-sm border-2 border-slate-200 text-slate-600 hover:text-slate-800 hover:border-slate-300 font-bold text-xs uppercase flex items-center gap-2 transition-all active:scale-95"
+                  >
+                     <ArrowLeft size={16} /> Voltar para Zonas
+                  </button>
+              </div>
 
-              {progress.zones[activeZone].level >= 5 && (
-                // CHANGED: Added z-50 and removed pointer-events-none to fix drag and drop overlap issues on desktop
-                <div className="hidden md:block absolute top-2 right-2 md:left-44 z-50">
-                   <ShippingTerminal 
-                      orders={progress.zones[activeZone].activeOrders}
-                      onShipItem={handleShipItem}
-                      theme={currentTheme}
-                    />
-                </div>
-              )}
+              {/* MOBILE Header - Back Button - Tightly packed with terminal */}
+              <div className="md:hidden w-full flex items-center px-2 pt-2 pb-1 shrink-0 z-20">
+                  <button 
+                    onClick={handleReturnToZones}
+                    className="bg-white p-2 rounded-xl shadow-md border-2 border-slate-200 text-slate-500 hover:text-slate-800 font-bold text-xs uppercase flex items-center gap-2"
+                  >
+                     <ArrowLeft size={16} /> <span>Zonas</span>
+                  </button>
+              </div>
 
-              {/* Mobile Shipping Terminal Position (Full Width Flow) */}
+              {/* MOBILE Terminal - Static Top, Close to Header */}
               {progress.zones[activeZone].level >= 5 && (
-                 <div className="md:hidden w-full px-2 mt-12 mb-2 z-30">
+                 <div className="md:hidden w-full px-2 pb-1 shrink-0 z-20">
                     <ShippingTerminal 
                         orders={progress.zones[activeZone].activeOrders}
                         onShipItem={handleShipItem}
@@ -707,19 +697,35 @@ export default function App() {
                  </div>
               )}
 
-              {/* Workspace Container - Added bottom padding for Mobile Dock */}
-              <div className="flex-1 overflow-y-auto p-2 pb-32 md:p-4 md:pb-4 flex flex-col items-center pt-2 md:pt-16">
-                 <Workspace 
-                  workspace={progress.zones[activeZone].workspace}
-                  cooldowns={cooldowns}
-                  onDropItem={handleDropItem}
-                  onDeleteItem={handleDeleteItem}
-                  theme={currentTheme}
-                  tutorialStep={tutorialData}
-                />
+              {/* CENTRAL AREA - Flex Layout for Desktop (Terminal + Workspace Side-by-Side) */}
+              {/* Mobile: justify-start ensures workspace floats at the top, right below the terminal */}
+              <div className="flex-1 w-full flex flex-col md:flex-row items-center md:items-start justify-start md:justify-center gap-1 md:gap-2 p-1 md:p-4 overflow-y-auto pb-24 md:pb-4">
+                 
+                 {/* Shipping Terminal - Desktop Column */}
+                 {progress.zones[activeZone].level >= 5 && (
+                    <div className="hidden md:block w-64 shrink-0 h-full overflow-y-auto">
+                       <ShippingTerminal 
+                          orders={progress.zones[activeZone].activeOrders}
+                          onShipItem={handleShipItem}
+                          theme={currentTheme}
+                        />
+                    </div>
+                 )}
+
+                 {/* Workspace */}
+                 <div className="w-full md:max-w-3xl flex justify-center">
+                   <Workspace 
+                      workspace={progress.zones[activeZone].workspace}
+                      cooldowns={cooldowns}
+                      onDropItem={handleDropItem}
+                      onDeleteItem={handleDeleteItem}
+                      theme={currentTheme}
+                      tutorialStep={tutorialData}
+                   />
+                 </div>
+
               </div>
 
-              {/* Mobile Fixed Dock */}
               <MobileSourceDock 
                  activeZone={activeZone}
                  cooldowns={cooldowns}
@@ -728,7 +734,6 @@ export default function App() {
               />
             </main>
 
-            {/* Desktop Sidebar (Hidden on Mobile, replaced by Dock + Menu) */}
             <div className="hidden md:block h-full w-80 border-l-4 border-slate-300 z-30 shrink-0">
                <PrimarySidebar 
                 knownRecipes={progress.zones[activeZone].knownRecipes} 
@@ -740,16 +745,13 @@ export default function App() {
               />
             </div>
 
-            {/* Mobile Sidebar Menu (Drawer) */}
             {isMobileMenuOpen && (
               <div className="absolute inset-0 z-50 md:hidden flex justify-end">
-                {/* Backdrop */}
                 <div 
                   className="absolute inset-0 bg-black/50 backdrop-blur-sm animate-in fade-in"
                   onClick={() => setIsMobileMenuOpen(false)}
                 ></div>
                 
-                {/* Drawer Content */}
                 <div className="relative w-4/5 h-full bg-white shadow-2xl animate-in slide-in-from-right duration-300 flex flex-col">
                   <div className="p-4 border-b flex justify-between items-center bg-slate-50">
                     <h2 className="font-black text-lg text-slate-700 uppercase">Evolução</h2>
@@ -758,7 +760,6 @@ export default function App() {
                     </button>
                   </div>
                   <div className="flex-1 overflow-hidden">
-                    {/* Reusing PrimarySidebar but hiding sources */}
                     <PrimarySidebar 
                       knownRecipes={progress.zones[activeZone].knownRecipes} 
                       cooldowns={cooldowns} 
@@ -775,7 +776,6 @@ export default function App() {
           </>
         )}
 
-        {/* Level Up Celebration Modal (Freezes Game) */}
         {levelUpModalData && (
           <LevelUpModal 
             level={levelUpModalData.level} 
