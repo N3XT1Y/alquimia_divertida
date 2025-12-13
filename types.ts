@@ -1,4 +1,8 @@
+
+export type ZoneId = 'lab' | 'zoo' | 'restaurant' | 'school';
+
 export enum ElementCategory {
+  // LAB (Original)
   BASE = 'Base',
   CONCENTRATED = 'Concentração',
   FLUX = 'Fluxo',
@@ -44,7 +48,31 @@ export enum ElementCategory {
   REFRACTION = 'Refração',
   LEARNING = 'Aprendizado',
   SIMULATION = 'Simulação',
-  INFINITY = 'Infinito'
+  INFINITY = 'Infinito',
+
+  // ZOO
+  AQUATIC = 'Aquáticos',
+  REPTILE = 'Répteis',
+  BIRD = 'Aves',
+  RODENT = 'Roedores',
+  QUADRUPED = 'Quadrúpedes',
+  WILD = 'Silvestres',
+
+  // RESTAURANT
+  SWEET = 'Doces',
+  FRUIT = 'Frutas',
+  VEGETABLE = 'Vegetais',
+  PREPARED = 'Pratos',
+  DRINK = 'Bebidas',
+  INDUSTRIAL = 'Industrial',
+
+  // SCHOOL
+  MUSIC = 'Música',
+  TECH = 'Tecnologia',
+  OFFICE = 'Escritório',
+  TOOL = 'Ferramentas',
+  OBJECT = 'Objetos',
+  FURNITURE = 'Mobília'
 }
 
 export interface GameElement {
@@ -54,6 +82,7 @@ export interface GameElement {
   category: ElementCategory;
   tier: number;
   description?: string;
+  zone: ZoneId;
 }
 
 export interface Recipe {
@@ -74,33 +103,47 @@ export interface ThemeColors {
   slot: string;
 }
 
-// Simplified status: Just Pending (active) or Completed (momentary, usually removed immediately)
 export type OrderStatus = 'PENDING';
 
 export interface ShippingOrder {
   id: string;
   itemId: string;
-  npcName: string;
   rewardPD: number;
   status: OrderStatus;
-  
-  // Expiration Fields
-  expiresAt: number; // Timestamp when the order disappears if not accepted
-  initialDuration: number; // Total time available (for progress bar)
+  timeLeft: number; // Changed from expiresAt (absolute) to timeLeft (relative ms)
+  initialDuration: number; 
 }
 
-export interface PlayerProgress {
-  userId: string;
+// New: Individual Zone Progress State
+export interface ZoneProgress {
   level: number;
   currentPD: number;
   totalPD: number;
-  knownRecipes: string[]; 
+  knownRecipes: string[];
   workspace: (string | null)[];
+  activeOrders: ShippingOrder[];
+  nextOrderAt: number; // Timestamp for next order spawn
+}
+
+// Updated: Global Player State containing map of Zones
+export interface PlayerProgress {
+  userId: string;
+  // Global settings
   dailyUsage: Record<string, number>;
   lastReset: number;
   tutorialStep: number; 
   theme: ThemeId;
-  activeOrders: ShippingOrder[]; // Logística
+  
+  // Economy / Lives
+  lives: number; 
+  nextLifeRegenAt: number; // Timestamp
+
+  // Weekly Ranking
+  weeklyPD: number;
+  lastWeekId: string; // e.g. "2023-W45"
+
+  // Per-Zone State
+  zones: Record<ZoneId, ZoneProgress>;
 }
 
 export interface DragData {
@@ -117,5 +160,6 @@ export interface LeaderboardEntry {
   id: string;
   username: string;
   total_pd: number;
+  weekly_pd: number;
   level: number;
 }
