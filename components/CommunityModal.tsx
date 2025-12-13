@@ -2,29 +2,39 @@ import React, { useEffect, useState } from 'react';
 import { supabase } from '../services/supabaseClient';
 import { ThemeId, LeaderboardEntry } from '../types';
 import { THEMES } from '../constants';
-import { X, Trophy, Loader2, Crown, Medal } from 'lucide-react';
+import { X, Trophy, Loader2, Crown, Medal, CalendarClock } from 'lucide-react';
 
 interface Props {
   theme: ThemeId;
   onClose: () => void;
   currentUserId: string;
+  shouldNotifyReset: boolean;
+  onResetNotified: () => void;
+  onShowFeedback: (text: string, type: 'success' | 'error' | 'info') => void;
 }
 
-export default function CommunityModal({ theme, onClose, currentUserId }: Props) {
+export default function CommunityModal({ theme, onClose, currentUserId, shouldNotifyReset, onResetNotified, onShowFeedback }: Props) {
   const [loading, setLoading] = useState(true);
   const [ranking, setRanking] = useState<LeaderboardEntry[]>([]);
   const currentTheme = THEMES[theme];
 
   useEffect(() => {
     fetchRanking();
+    
+    // Check if a weekly reset happened recently and notify the user now that they opened the ranking
+    if (shouldNotifyReset) {
+      onShowFeedback("Nova Semana! Ranking Resetado.", 'info');
+      onResetNotified();
+    }
   }, []);
 
   const fetchRanking = async () => {
     try {
+      // Fetch ranking sorted by weekly_pd
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, username, total_pd, level')
-        .order('total_pd', { ascending: false })
+        .select('id, username, total_pd, weekly_pd, level')
+        .order('weekly_pd', { ascending: false })
         .limit(50);
 
       if (error) throw error;
@@ -54,14 +64,14 @@ export default function CommunityModal({ theme, onClose, currentUserId }: Props)
                     <div className="bg-yellow-100 p-2 rounded-xl text-yellow-600">
                         <Trophy className="w-6 h-6" strokeWidth={3} />
                     </div>
-                    Comunidade
+                    Ranking Semanal
                 </h2>
                 <button onClick={onClose} className="bg-slate-100 p-2 rounded-full hover:bg-slate-200 transition-colors text-slate-500">
                     <X size={24} strokeWidth={3} />
                 </button>
             </div>
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest pl-1">
-                Melhores Alquimistas (Top 50)
+            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest pl-1 flex items-center gap-1">
+                <CalendarClock size={12} /> Reseta toda semana
             </p>
         </div>
 
@@ -102,9 +112,10 @@ export default function CommunityModal({ theme, onClose, currentUserId }: Props)
                                 </div>
                             </div>
 
-                            {/* Points */}
+                            {/* Points (Weekly) */}
                             <div className="text-right">
-                                <div className="font-black text-sm text-green-600">{player.total_pd} <span className="text-[9px] uppercase">PD</span></div>
+                                <div className="font-black text-sm text-green-600">{player.weekly_pd || 0} <span className="text-[9px] uppercase">PD</span></div>
+                                <div className="text-[8px] font-bold text-slate-300 uppercase">Semana</div>
                             </div>
                         </div>
                     );
@@ -112,7 +123,7 @@ export default function CommunityModal({ theme, onClose, currentUserId }: Props)
                 
                 {ranking.length === 0 && (
                     <div className="text-center p-8 text-slate-400 font-bold">
-                        Ainda não há jogadores no ranking.
+                        Ainda não há jogadores no ranking esta semana.
                     </div>
                 )}
              </div>
